@@ -1,0 +1,14 @@
+# simulation output
+runs/
+run_*/
+*.amuse
+*.npz
+*.png
+slurm-*.out
+*.log
+
+# python
+__pycache__/
+*.pyc
+venv/
+.venv/

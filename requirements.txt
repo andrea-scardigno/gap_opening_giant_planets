@@ -1,0 +1,8 @@
+numpy
+scipy
+matplotlib
+mpi4py
+h5py
+amuse-framework
+amuse-fi
+amuse-huayno
