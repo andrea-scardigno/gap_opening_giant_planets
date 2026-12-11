@@ -1,33 +1,5 @@
 """
 Gap opening by Jupiter and a Saturn-mass planet in 3:2 mean-motion resonance, in a gas disk.
-
-AMUSE: Huayno (star + 2 planets, N-body) and Fi (gas, SPH) coupled with Bridge. The gas feels the star and both
-planets, the star and the planets do NOT feel the gas (no gas torque, no migration): the two planets are placed on
-fixed-resonance orbits (P_Saturn / P_Jupiter = 3/2) and they only interact with each other and with the star.
-The two radial edges of the disk are boundary zones (Sigma fixed, v_R and v_phi relaxed to their steady-disk values),
-and the gas that is bound to a planet is removed inside r_acc of that planet. The removed mass and momentum are added
-to that planet if planet_accretes is True.
-The run can be split over several consecutive executions (on a laptop, a cluster or any batch system): each execution
-continues from the last checkpoint found in --run-dir and, if --wall-budget-s is given, stops by itself after that
-many seconds. Simply launch the same command again to continue.
-
-Examples:
-    python gap_res.py --quick                              # low-resolution smoke test, minutes on a laptop
-    python gap_res.py --run-dir runs/gap_res --ngas 100000 --t-end-yr 10000
-    python gap_res.py --run-dir runs/gap_res --plots-only  # remake the figures from an existing run
-
-Setup (literature):
-  * Jupiter at 5.2 au, Saturn-mass planet (M_S / M_J = 0.2994) on the outer 3:2 orbit, P_S / P_J = 3/2
-    (a_S ~ 6.8 au). This is the configuration of the Jupiter-Saturn pair locked in the 3:2 resonance inside a common
-    gap, Masset & Snellgrove (2001), Morbidelli & Crida (2007), Pierens & Nelson (2008), Walsh et al. (2011).
-  * Disk, viscosity, boundaries and resolution criteria as in Fung & Chiang (2016) and Fung, Shi & Chiang (2014).
-
-Everything is written to RUN_DIR:
-    plots/        figures, refreshed at the end of every execution (files with _jupiter / _saturn: one per planet)
-    snapshots/    gas positions every map_every_yr
-    checkpoint/   restart files and the diagnostics time series
-    params.json   parameters of the run
-    DONE          created when t_end is reached
 """
 import argparse
 import json
@@ -49,12 +21,10 @@ from amuse.couple import bridge
 from amuse.io import write_set_to_file, read_set_from_file
 from amuse.datamodel import Particles
 
-
-# ---------------------------------------------------------------------------------------------
 # Command-line options
-# ---------------------------------------------------------------------------------------------
-QUICK_NGAS = 20000              # --quick: low resolution, only meant to check that the pipeline works
-QUICK_T_END_YR = 25.0           # --quick: ~2 Jupiter orbits (P_Jupiter = 11.9 yr); the gap does NOT open in this time
+
+QUICK_NGAS = 20000              # --quick: low resolution (check)
+QUICK_T_END_YR = 25.0           # --quick: ~2 Jupiter orbits (P_Jupiter = 11.9 yr);
 
 
 def parse_args():
@@ -91,46 +61,44 @@ PLOT_DIR = os.path.join(RUN_DIR, "plots")
 SNAP_DIR = os.path.join(RUN_DIR, "snapshots")
 CKPT_DIR = os.path.join(RUN_DIR, "checkpoint")
 
-
-# ---------------------------------------------------------------------------------------------
 # Parameters
-# ---------------------------------------------------------------------------------------------
+
 Mstar = 1.0 | units.MSun
 Mjupiter = 1.0 | units.MJupiter
-Msaturn = 0.2994 | units.MJupiter          # M_Saturn / M_Jupiter = 0.2994 (95.2 Earth masses)
-a_jupiter = 5.2 | units.au                 # inner planet; also the reference length of the whole setup
+Msaturn = 0.2994 | units.MJupiter          
+a_jupiter = 5.2 | units.au                 
 Mdisk = 1.0e-3 | units.MSun
 Ngas = ARGS.ngas if ARGS.ngas is not None else (QUICK_NGAS if ARGS.quick else 100000)
 t_end = (ARGS.t_end_yr if ARGS.t_end_yr is not None else (QUICK_T_END_YR if ARGS.quick else 10000.0)) | units.yr
 
-# Resonance: P_outer / P_inner = 3 / 2. Saturn is the outer planet (the usual 3:2 configuration of the Jupiter-Saturn pair).
+# Resonance: P_outer / P_inner = 3 / 2.
 resonance = (3, 2)
-# Assumptions for the initial orbits (not fixed by the resonance itself):
-ecc_jupiter = ARGS.ecc_jupiter       # circular orbits, as the fixed circular planets of Fung & Chiang 2016
-ecc_saturn = ARGS.ecc_saturn        # (captured pairs have small e ~ 0.01-0.1, see Pierens & Nelson 2008)
-saturn_phase_deg = ARGS.sat_phase_deg    # true anomaly of Saturn at t = 0 (opposite side of Jupiter)
+# Assumptions for the initial orbits
+ecc_jupiter = ARGS.ecc_jupiter       # circular orbits
+ecc_saturn = ARGS.ecc_saturn        
+saturn_phase_deg = ARGS.sat_phase_deg  
 
-Rin, Rout = 0.5, 2.0            # disk edges, in units of a_jupiter
-q_out = 60.8                    # Toomre Q at Rout, sets the temperature of ProtoPlanetaryDisk
-densitypower = 0.5              # Sigma ~ R^-densitypower
+Rin, Rout = 0.5, 2.0            # disk edges
+q_out = 60.8                    # Toomre Q at Rout
+densitypower = 0.5             
 thermalpower = 1.0
-hr0 = 0.05                      # nominal h/R of the disk
-alpha_bc = 1.0e-3               # Shakura-Sunyaev alpha of the imposed steady accretion flow (Fung & Chiang 2016)
-buffer_width = 0.1              # width of the two boundary zones, in units of a_jupiter (assumption, ~2 h0)
-tau_relax_orbits = 1.0          # v_R and v_phi relax to the steady-disk values over this many local orbital periods
+hr0 = 0.05                       
+alpha_bc = 1.0e-3               
+buffer_width = 0.1              # width of the two boundary zones
+tau_relax_orbits = 1.0          # v_R and v_phi relax
 
-steps_per_inner_orbit = 30      # Bridge steps per orbit at Rin * a_jupiter
-checks_every = 1                # drain + boundaries after every Bridge step
-checks_per_snap = 24            # snapshot + checkpoint every 24 checks (24 Bridge steps, ~3.4 yr for Rin = 0.5)
-map_every_yr = 200.0            # gas positions and Sigma map are saved at this interval
-flow_window_orbits = 30         # the meridional flow is averaged over the last 30 orbits of each planet
-accretion_window_orbits = 10    # accretion rate = mass drained in the last 10 Jupiter orbits / time (smoothing window)
-accretion_start_yr = 1000.0     # the planet sinks are switched on at this simulation time
+steps_per_inner_orbit = 30      
+checks_every = 1                
+checks_per_snap = 24            
+map_every_yr = 200.0            
+flow_window_orbits = 30         
+accretion_window_orbits = 10    
+accretion_start_yr = 1000.0     
 
 # Gas that is bound to a planet inside r_acc is removed from the simulation (see drain_bound_gas)
 planet_accretes = True          # True: the removed mass and momentum go to the planet. False: the planet mass is fixed
-softening_planet_rhill = 0.1    # Plummer softening of the planets seen by the gas, in r_Hill
-r_acc_planet_rhill = 0.33       # drain radius, in r_Hill of each planet. Free parameter: test 0.05, 0.1 and 0.2, keep it >= softening
+softening_planet_rhill = 0.1    
+r_acc_planet_rhill = 0.33       
 
 # Artificial viscosity of Fi
 alpha_av, beta_av = 0.021, 0.042
@@ -168,11 +136,10 @@ Sigma0_cgs = Sigma0.value_in(units.g / units.cm**2)
 
 
 def planet_properties(name, label, color, mass, a, period):
-    """Constants of one planet. r_Hill, r_acc, h0, c0, rho0 and the reference Sigma are computed once with the initial
-    mass and are not updated while the planet grows."""
+    """Constants of one planet"""
     r_hill = a * (mass / (3 * Mstar)) ** (1 / 3)
     a_val = a.value_in(units.au)
-    h0 = hr0 * a_val                                                           # scale height at the planet [au]
+    h0 = hr0 * a_val                                                           
     sigma_ref = Sigma0.value_in(units.MSun / units.au**2) * (a_val / a_au) ** (-densitypower)   # unperturbed Sigma at the planet
     return dict(
         name=name, label=label, color=color,
@@ -183,7 +150,7 @@ def planet_properties(name, label, color, mass, a, period):
         c0=hr0 * (constants.G * Mstar / a).sqrt().value_in(units.kms),         # sound speed at the planet [km/s]
         sigma_ref_msun_au2=sigma_ref,
         sigma_ref_cgs=sigma_ref * to_cgs,
-        rho0=sigma_ref / (np.sqrt(2 * np.pi) * h0),                            # midplane density at the planet [Msun/au^3]
+        rho0=sigma_ref / (np.sqrt(2 * np.pi) * h0),                            
     )
 
 
@@ -191,21 +158,16 @@ PL = [planet_properties("jupiter", "Jupiter", "tab:blue", Mjupiter, a_jupiter, P
       planet_properties("saturn", "Saturn", "tab:red", Msaturn, a_saturn, Psaturn)]
 NAMES = [p["name"] for p in PL]
 
-# Huayno has ONE softening for all its particles: the smallest of the two (0.1 r_Hill of Saturn), so it never exceeds the
-# value used for Jupiter. The same value is used by drain_bound_gas for the energy of the gas.
 softening_planet_au = min(softening_planet_rhill * p["r_hill_au"] for p in PL)
 softening_planet = softening_planet_au | units.au
 for p in PL:
     p["r_acc_au"] = r_acc_planet_rhill * p["r_hill_au"]
 
-# annuli of the radial Sigma profile (wider than the disk, to see it spread)
+# annuli of the radial Sigma profile
 r_edges = np.linspace(0.5 * Rin * a_au, 1.5 * Rout * a_au, 41)
 r_centres = 0.5 * (r_edges[1:] + r_edges[:-1])
 r_area = np.pi * (r_edges[1:]**2 - r_edges[:-1]**2)
 
-# bins of the meridional flow, in units of the h0 of each planet: x = (R - a_planet) / h0, z = |z| / h0
-# Do not change these on a restart: the saved diagnostics have the shape of the old bins.
-# Bins much smaller than the SPH smoothing length (h/H ~ 0.5 for 200k particles) only add noise.
 flow_half_width, flow_z_max, flow_bin = 4.0, 3.0, 0.25
 flow_min_total = 2000           # a bin needs this many particles (summed over the window) to get an arrow:
                                 # the noise on the mean velocity is ~ c0 / sqrt(n), i.e. ~2% of c0 for 2000
@@ -213,9 +175,9 @@ flow_x_edges = np.linspace(-flow_half_width, flow_half_width, int(round(2 * flow
 flow_z_edges = np.linspace(0.0, flow_z_max, int(round(flow_z_max / flow_bin)) + 1)
 
 
-# ---------------------------------------------------------------------------------------------
+
 # Helpers
-# ---------------------------------------------------------------------------------------------
+
 def get_body(bodies, name):
     return bodies[bodies.name == name][0]
 
@@ -232,8 +194,7 @@ def kepler_a_e(dr, dv, mu):
 
 
 def planet_orbits(bodies):
-    """Osculating (a [au], e) of Jupiter and Saturn in Jacobi coordinates: Jupiter around the star, Saturn around the
-    centre of mass of star + Jupiter (this is the pair for which P_S / P_J = 3/2 is defined)."""
+    """Osculating (a [au], e) of Jupiter and Saturn in Jacobi coordinates"""
     s, j, sat = (get_body(bodies, n) for n in ("star", "jupiter", "saturn"))
     a_j, e_j = kepler_a_e(j.position - s.position, j.velocity - s.velocity, constants.G * (s.mass + j.mass))
     m_in = s.mass + j.mass
@@ -243,11 +204,11 @@ def planet_orbits(bodies):
     return np.array([a_j, a_s]), np.array([e_j, e_s])
 
 
-# ---------------------------------------------------------------------------------------------
+
 # Diagnostics
-# ---------------------------------------------------------------------------------------------
+
 def disk_state(bodies, t=None):
-    """Numbers that tell whether the disk is stable. Annulus for h/r: 0.8-1.2 a_jupiter."""
+    
     s = get_body(bodies, "star")
     g = bodies[bodies.name == "gas"]
     x = (g.x - s.x).value_in(units.au)           # gas positions relative to the star
@@ -285,7 +246,7 @@ def sph_h_over_H(N, rin, rout, hr, n_ngb=64):
 
 
 def make_snapshot(bodies, t):
-    """Gas and planet positions relative to the star [au]. planets has shape (2, 2): (Jupiter, Saturn) x (x, y)."""
+    """Gas and planet positions relative to the star [au]"""
     s = get_body(bodies, "star")
     g = bodies[bodies.name == "gas"]
     planets = np.array([[(get_body(bodies, n).x - s.x).value_in(units.au),
@@ -308,7 +269,7 @@ def sigma_profile(gas_xyz):
 
 def sigma_gap(snap, ip):
     """Mean Sigma [g/cm^2] in the annulus a_p +/- 2 r_Hill of planet ip, without the azimuthal range of +/- 2 r_Hill
-    around that planet (Fung & Chiang 2016, Sec. 2.3)."""
+    around that planet."""
     pl = PL[ip]
     g, p = snap["gas"], snap["planets"][ip]
     R = np.hypot(g[:, 0], g[:, 1])
@@ -320,8 +281,7 @@ def sigma_gap(snap, ip):
 
 
 def meridional_bins(bodies, ip):
-    """Per (R, |z|) bin around planet ip: number of gas particles and sums of v_R and v_z [km/s]. The lower half of the
-    disk is folded onto the upper one (z -> |z|, v_z -> sign(z) v_z), so a positive v_z points away from the midplane."""
+    """Per (R, |z|) bin around planet ip: number of gas particles and sums of v_R and v_z [km/s]."""
     pl = PL[ip]
     s = get_body(bodies, "star")
     g = bodies[bodies.name == "gas"]
@@ -347,8 +307,7 @@ def new_diag():
 
 
 def record(diag, bodies, t, m_planets_MJ, m_star_MSun, drained_MJ):
-    """Store the diagnostics of the current state in `diag`. Returns the snapshot.
-    m_planets_MJ and drained_MJ: one entry per planet (drained = total gas mass drained by that planet so far)."""
+    """Store the diagnostics of the current state in `diag`. Returns the snapshot."""
     snap = make_snapshot(bodies, t)
     state = disk_state(bodies, t)
     flows = [meridional_bins(bodies, ip) for ip in range(len(PL))]
@@ -371,7 +330,7 @@ def record(diag, bodies, t, m_planets_MJ, m_star_MSun, drained_MJ):
 
 
 def accretion_rate(t, drained, window_yr):
-    """Mass drained per unit time, from the drained mass in the last `window_yr` years (nan until the window exists)."""
+    """Mass drained per unit time, from the drained mass in the last `window_yr` years."""
     rate = np.full(len(t), np.nan)
     for i in range(1, len(t)):
         j = int(np.searchsorted(t, t[i] - window_yr))
@@ -380,12 +339,10 @@ def accretion_rate(t, drained, window_yr):
     return rate
 
 
-# ---------------------------------------------------------------------------------------------
+
 # Surface density map (SPH kernel projection)
-# ---------------------------------------------------------------------------------------------
+
 def column_kernel_table(n_q=401, n_z=801):
-    """Cubic spline kernel (Monaghan & Lattanzio 1985, support 2h) integrated along the line of sight.
-    Returns q and F(q): the 2D kernel is F(R / h) / h^2, normalised to 1 over the plane."""
     q = np.linspace(0.0, 2.0, n_q)
     zeta = np.linspace(-2.0, 2.0, n_z)
     s = np.sqrt(q[:, None]**2 + zeta[None, :]**2)
@@ -396,7 +353,7 @@ def column_kernel_table(n_q=401, n_z=801):
 
 
 def sigma_map(gas_xyz, center=(0.0, 0.0), lim=15.0, npix=1500, n_ngb=64):
-    """SPH surface density map [g/cm^2]; every particle is spread over its own smoothing length."""
+    """SPH surface density map [g/cm^2]."""
     # smoothing length: support radius 2h = distance to the n_ngb-th neighbour (same assumption as sph_h_over_H)
     dist, _ = cKDTree(gas_xyz).query(gas_xyz, k=n_ngb + 1)     # the first neighbour is the particle itself
     dx = 2 * lim / npix
@@ -418,9 +375,9 @@ def sigma_map(gas_xyz, center=(0.0, 0.0), lim=15.0, npix=1500, n_ngb=64):
     return img * to_cgs, h
 
 
-# ---------------------------------------------------------------------------------------------
+
 # Plots
-# ---------------------------------------------------------------------------------------------
+
 def time_tag(t_yr):
     return f"t{int(round(t_yr)):05d}yr"
 
@@ -481,10 +438,8 @@ def plot_sigma_map(snap, filename, center=(0.0, 0.0), lim=15.0, npix=1500, vmin=
 
 
 def plot_meridional_flow(diag, ip, filename, vmin=-3.5, vmax=0.5):
-    """Meridional flow around planet ip as in Fig. 4 of Fung & Chiang (2016), averaged over the last flow_window_orbits
-    orbits of that planet. Arrows: azimuthally averaged (v_R, v_z), length proportional to speed (speeds in units of the
-    sound speed c0 at the planet). Colour: log10(rho / rho_0). Lengths in units of the h0 of the planet. Arrows within
-    0.5 r_Hill of the planet are omitted, and so are the bins with fewer than flow_min_total particles in the window."""
+    """Meridional flow around planet. Arrows: azimuthally averaged (v_R, v_z), length proportional to speed (speeds in units of the
+    sound speed c0 at the planet)."""
     pl = PL[ip]
     t = np.array(diag["t"])
     window = t >= t[-1] - flow_window_orbits * pl["period_yr"]
@@ -582,7 +537,7 @@ def plot_accretion(diag, filename):
 
 
 def plot_resonance(diag, filename):
-    """Osculating Jacobi semi-major axes, period ratio and eccentricities: the resonance must be preserved."""
+    """Osculating Jacobi semi-major axes, period ratio and eccentricities."""
     t = np.array(diag["t"])
     a_osc, ecc = np.array(diag["a_osc"]), np.array(diag["ecc"])
     fig, ax = pyplot.subplots(1, 3, figsize=(16, 4.5))
@@ -629,12 +584,10 @@ def make_plots(bodies, diag, snap):
                        center=(snap["planets"][ip][0], snap["planets"][ip][1]), lim=3.0)
 
 
-# ---------------------------------------------------------------------------------------------
+
 # Checkpoints
-# ---------------------------------------------------------------------------------------------
+
 def save_checkpoint(bodies, state):
-    """Two slots, used alternately. The json file is written last and marks the slot as valid,
-    so a job killed during the write never damages the previous checkpoint."""
     slot = state["n_saved"] % 2
     state["n_saved"] += 1
     base = os.path.join(CKPT_DIR, f"slot{slot}")
@@ -648,7 +601,7 @@ def save_checkpoint(bodies, state):
 
 
 def load_checkpoint():
-    """Most recent valid checkpoint as (bodies, state), or (None, None) if there is none."""
+    """Most recent valid checkpoint."""
     found = []
     for slot in (0, 1):
         base = os.path.join(CKPT_DIR, f"slot{slot}")
@@ -680,13 +633,8 @@ def load_diagnostics(t_max):
     return {k: list(d[k][keep]) for k in d.files}
 
 
-# ---------------------------------------------------------------------------------------------
 # Radial boundary conditions
-# Fung, Shi & Chiang (2014) fix Sigma, v_R and Omega at both radial edges to the values of a steady accretion disk
-# (their Eqs. 9-11); Fung & Chiang (2016) use the same fixed boundaries in 3D. SPH has no ghost cells, so the two
-# edges of the disk are zones where the number of particles is set to the Sigma profile and v_R and v_phi relax to the
-# boundary values over tau_relax_orbits local orbital periods. Gas that leaves [Rin, Rout] is removed.
-# ---------------------------------------------------------------------------------------------
+
 GM = (constants.G * (Mstar + Mjupiter)).value_in(units.au**3 / units.yr**2)
 Sigma0_msun_au2 = Sigma0.value_in(units.MSun / units.au**2)
 rng = np.random.default_rng()
@@ -700,7 +648,7 @@ def zone_target(r1, r2):
 
 
 def boundary_velocity_polar(R):
-    """Boundary values (v_R, v_phi) [au/yr] at cylindrical radius R [au], from Eqs. 10-11 of Fung et al. (2014)."""
+    """Boundary values (v_R, v_phi) [au/yr] at cylindrical radius R [au]."""
     vK = np.sqrt(GM / R)
     vR = -1.5 * alpha_bc * hr0**2 * vK
     vphi = np.sqrt(1 - 2.5 * hr0**2) * vK
@@ -737,9 +685,7 @@ def new_zone_particles(n, r1, r2, star):
 
 
 def apply_boundaries(hydro, bodies, star, dt_yr):
-    """Called after every Bridge step block (dt_yr since the previous call). Removes the gas outside [Rin, Rout],
-    sets the particle number of the two zones to the Sigma profile, and relaxes v_R and v_phi towards the boundary
-    values over tau_relax_orbits local orbital periods. v_z is left untouched."""
+    """Called after every Bridge step block (dt_yr since the previous call)"""
     gas = hydro.gas_particles
     xs, ys = star.x.value_in(units.au), star.y.value_in(units.au)
     vxs, vys = star.vx.value_in(units.au / units.yr), star.vy.value_in(units.au / units.yr)
@@ -781,19 +727,11 @@ def apply_boundaries(hydro, bodies, star, dt_yr):
         bodies.add_particles(p)
 
 
-# ---------------------------------------------------------------------------------------------
 # Gas drained by the planets
-# If nothing is removed, the gas that falls into the Hill sphere piles up in the softened potential (isothermal gas,
-# nothing stops the collapse) and the time step of Fi drops. So the gas that is inside r_acc of a planet AND bound to
-# that planet is removed. Unbound gas that only passes through the region is not touched.
-# With planet_accretes the removed mass and momentum are added to the planet (add_to_planet), otherwise the planet
-# mass stays at its initial value, as in the papers without accretion. r_Hill and r_acc are computed once with the
-# initial masses and are not updated while the planets grow.
-# ---------------------------------------------------------------------------------------------
+
 def drain_bound_gas(gas, planet, r_acc_au):
     """Remove the gas inside r_acc_au that is bound to the planet. Bound means: kinetic energy in the frame of the
-    planet + softened potential of the planet < 0 (same softening that Huayno gets, see main).
-    Returns the removed particles (empty if there are none)."""
+    planet + softened potential of the planet < 0."""
     d = (gas.position - planet.position).value_in(units.au)
     r = np.sqrt((d**2).sum(axis=1))
     near = r < r_acc_au
@@ -820,14 +758,11 @@ def add_to_planet(planet, drained):
     planet.mass = m_new
 
 
-# ---------------------------------------------------------------------------------------------
+
 # Initial conditions
-# ---------------------------------------------------------------------------------------------
+
 def build_system():
-    """Star + Jupiter + Saturn in hierarchical (Jacobi) orbits, plus the gas disk.
-    Jupiter orbits the star at a_jupiter; Saturn orbits the centre of mass of star + Jupiter at a_saturn, which is
-    computed from P_Saturn = (3/2) P_Jupiter. The pair therefore starts exactly at the 3:2 commensurability and the
-    planets are not moved by the gas afterwards (Bridge: the gas does not act on the N-body code)."""
+    """Star + Jupiter + Saturn in hierarchical (Jacobi) orbits, plus the gas disk."""
     inner = new_binary_from_orbital_elements(Mstar, Mjupiter, a_jupiter, ecc_jupiter, G=constants.G)
     outer = new_binary_from_orbital_elements(Mstar + Mjupiter, Msaturn, a_saturn, ecc_saturn,
                                              true_anomaly=saturn_phase_deg | units.deg, G=constants.G)
@@ -851,9 +786,9 @@ def build_system():
     return bodies
 
 
-# ---------------------------------------------------------------------------------------------
+
 # Main
-# ---------------------------------------------------------------------------------------------
+
 def main():
     for folder in (PLOT_DIR, SNAP_DIR, CKPT_DIR):
         os.makedirs(folder, exist_ok=True)
