@@ -4,12 +4,10 @@ AMUSE simulations of gap opening by giant planets in a 3D gas disk:
 
 | Script | What it does |
 |---|---|
-| `scripts/gap.py` | One Jupiter-mass planet (5.2 au) in a 3D disk. Reproduces the gap depth, the gap shape and the meridional flow. |
-| `scripts/gap_res.py` | Jupiter + a Saturn-mass planet locked in a 3:2 mean-motion resonance, in the same disk. |
+| `scripts/gap.py` | One Jupiter-mass planet in a 3D disk. Reproduces the gap depth, the gap shape and the meridional flow. |
+| `scripts/gap_res.py` | Jupiter + a Saturn-mass planet, in the same disk. |
 
 Both scripts couple Huayno (star + planets, N-body) and Fi (gas, SPH) with the AMUSE `Bridge`.
-The gas feels the star and the planets; the planets do not feel the gas (no migration).
-Simulation and figures are made by the same script: there are no other scripts to run.
 
 ## 1. Installation
 
