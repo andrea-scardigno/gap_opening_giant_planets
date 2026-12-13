@@ -1,5 +1,5 @@
 """
-Gap opening by Jupiter and a Saturn-mass planet in 3:2 mean-motion resonance, in a gas disk.
+Gap opening by Jupiter and a Saturn-mass planet, in a gas disk.
 """
 import argparse
 import json
