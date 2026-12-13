@@ -774,9 +774,10 @@ def build_system():
     bodies.add_particles(outer[1:])
     bodies.name = ["star", "jupiter", "saturn"]
 
-    disk = ProtoPlanetaryDisk(Ngas, convert_nbody=converter, densitypower=densitypower, Rmin=Rin, Rmax=Rout,
-                              q_out=q_out, discfraction=Mdisk.value_in(units.MSun) / Mstar.value_in(units.MSun),
-                              gamma=1.0, thermalpower=thermalpower).result
+    disk = ProtoPlanetaryDisk(Ngas, convert_nbody=converter, densitypower=densitypower,
+                          radius_min=Rin, Rmin=Rin, radius_max=Rout, Rmax=Rout,
+                          q_out=q_out, discfraction=Mdisk.value_in(units.MSun) / Mstar.value_in(units.MSun),
+                          gamma=1.0, thermalpower=thermalpower).result
     disk.move_to_center()
     disk.velocity = disk.velocity * np.sqrt(1 - 2.5 * hr0**2)      # pressure support
     disk.position += bodies[0].position                             # centre the disk on the star
